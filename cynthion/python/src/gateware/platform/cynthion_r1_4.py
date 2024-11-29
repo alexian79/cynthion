@@ -182,6 +182,15 @@ class CynthionPlatformRev1D4(CynthionPlatform):
         Resource("user_mezzanine", 0,
                 Pins("3 4 5 6 7 8 9 10 11 12 13 18 19 20 21 22 23 24 25 26 27 28", conn=("mezzanine", 0), dir="io"),
                 Attrs(IO_TYPE="LVCMOS33", SLEWRATE="FAST")),
+
+        Resource("swd", 0,
+            Subsignal("swdclk", Pins("1", conn=("pmod", 0), dir="o"), Attrs(IO_TYPE="LVCMOS33")),
+            Subsignal("swdio",  Pins("2", conn=("pmod", 0), dir="io"), Attrs(IO_TYPE="LVCMOS33")),
+        ),
+        Resource("swd", 1,
+            Subsignal("swdclk", Pins("1", conn=("pmod", 1), dir="o"), Attrs(IO_TYPE="LVCMOS33")),
+            Subsignal("swdio",  Pins("2", conn=("pmod", 1), dir="io"), Attrs(IO_TYPE="LVCMOS33")),
+        ),
     ]
 
     connectors = [
