@@ -10,8 +10,20 @@ from luna.gateware.architecture.car      import LunaECP5DomainGenerator
 from usb_protocol.emitters   import DeviceDescriptorCollection
 from luna.usb2               import USBDevice, USBStreamOutEndpoint, USBStreamInEndpoint
 from luna.gateware.usb.request.windows   import MicrosoftOS10DescriptorCollection, MicrosoftOS10RequestHandler
+from luna.gateware.usb.devices.acm import ACMRequestHandlers
 from usb_protocol.emitters.descriptors.standard import get_string_descriptor
 from usb_protocol.types.descriptors.microsoft10 import RegistryTypes
+from luna.gateware.usb.usb2.request                    import USBRequestHandler, StallOnlyRequestHandler
+from usb_protocol.types                import USBRequestType
+from usb_protocol.types.descriptor     import DescriptorNumber
+from usb_protocol.types.descriptor     import DescriptorField, DescriptorFormat
+#from usb_protocol.emitters.descriptors.uac2 import InterfaceAssociationDescriptorEmitter
+
+from luna_soc.gateware.vendor.amaranth_stdio.serial    import AsyncSerial
+from usb_protocol.emitters.descriptors import cdc, ComplexDescriptorEmitter, emitter_for_format
+
+from luna.gateware.usb.devices.ila import USBIntegratedLogicAnalyzer
+from luna.gateware.usb.devices.ila import USBIntegratedLogicAnalyzerFrontend
 
 import os
 
@@ -21,6 +33,24 @@ import os
 #USB_PRODUCT_ID       = cynthion.shared.usb.bProductId.cynthion
 
 current_directory = os.path.dirname(os.path.abspath(__file__))
+
+
+from usb_protocol.emitters.descriptors.standard import StandardDescriptorNumbers
+import construct
+
+InterfaceAssociationDescriptor = DescriptorFormat(
+    "bLength"             / construct.Const(8, construct.Int8ul),
+    "bDescriptorType"     / DescriptorNumber(StandardDescriptorNumbers.INTERFACE_ASSOCIATION),
+    "bFirstInterface"     / DescriptorField(description="Interface number of the first interface that is associated with this function.", default=0),
+    "bInterfaceCount"     / DescriptorField(description="Number of contiguous interfaces that are associated with this function"),
+    "bFunctionClass"      / DescriptorField(description="Function class code"),
+    "bFunctionSubclass"   / DescriptorField(description="Function subclass code"),
+    "bFunctionProtocol"   / DescriptorField(description="Function protocol code"),
+    "iFunction"           / DescriptorField(description="Index of a string descriptor that describes this interface", default=0),
+)
+
+
+InterfaceAssociationDescriptorEmitter          = emitter_for_format(InterfaceAssociationDescriptor)
 
 
 class Orbtrace(Elaboratable):
@@ -127,8 +157,9 @@ class Orbtrace(Elaboratable):
 
 class OrbtraceUsbDevice(Elaboratable):
 
-    HID_ENDPOINT_NUMBER = 1
-    BULK_ENDPOINT_NUMBER = 2
+    _ORBTRACE_ENDPOINT_NUMBER = 2
+    _STATUS_ENDPOINT_NUMBER = 3
+    _DATA_ENDPOINT_NUMBER   = 4
 
     def __init__(self):
         self.ulpi = Record([
@@ -183,8 +214,35 @@ class OrbtraceUsbDevice(Elaboratable):
             self.connect,
         ]
 
+        self.valid = Signal(1)
+        self.payload = Signal(8)
+        self.ready = Signal(1)
+        self.last = Signal(1)
+        self.first = Signal(1)
+        self.rx_i = Signal(1)
+        self.tx_o = Signal(1)
+        ila = USBIntegratedLogicAnalyzer(
+            signals=[
+                self.valid,
+                self.payload,
+                self.ready,
+                self.last,
+                self.first,
+                self.rx_i,
+                self.tx_o,
+            ],
+            sample_depth=1024,  # Adjust the depth as needed
+            domain="usb",      # Ensure it matches the clock domain
+            bus="target_phy",
+            )
+        self.ila = ila
+
     def ports(self):
         return self._ports
+    
+    def interactive_display(self):
+        frontend = USBIntegratedLogicAnalyzerFrontend(ila=self.ila)
+        frontend.interactive_display()
 
     def create_descriptors(self):
         """ Create the descriptors we want to use for our device. """
@@ -211,34 +269,6 @@ class OrbtraceUsbDevice(Elaboratable):
 
         # ... and a description of the USB configuration we'll provide.
         with descriptors.ConfigurationDescriptor() as c:
-
-            """with c.InterfaceDescriptor() as i:
-                i.bInterfaceNumber = 0
-                i.bInterfaceClass    = 0x03
-                i.bInterfaceSubclass = 0x00
-                i.bInterfaceProtocol = 0x00
-
-                i.iInterface = 'CMSIS-DAP v1'
-
-                # This is the HID descriptor
-                i.add_subordinate_descriptor(b"\x09\x21\x11\x01\x00\x01\x22\x21\x00")
-                
-                descriptors.add_descriptor(b"\x06\x00\xFF\x09\x01\xA1\x01\x15\x00\x26\xFF\x00\x75\x08\x95\x40\x09\x01\x81"
-                                           b"\x02\x95\x40\x09\x01\x91\x02\x95\x01\x09\x01\xB1\x02\xC0", descriptor_type=0x22)
-
-
-                with i.EndpointDescriptor() as e:
-                    e.bEndpointAddress = self.HID_ENDPOINT_NUMBER
-                    e.wMaxPacketSize   = 64
-                    e.bmAttributes     = USBTransferType.INTERRUPT
-                    e.bInterval        = 1
-
-                with i.EndpointDescriptor() as e:
-                    e.bEndpointAddress = 0x80 | self.HID_ENDPOINT_NUMBER
-                    e.wMaxPacketSize   = 64
-                    e.bmAttributes     = USBTransferType.INTERRUPT
-                    e.bInterval        = 1
-            """
             with c.InterfaceDescriptor() as i:
                 i.bInterfaceNumber   = 0
                 i.bInterfaceClass    = 0xff
@@ -249,13 +279,65 @@ class OrbtraceUsbDevice(Elaboratable):
 
                 # CMSIS-DAPv2 endpoints need to be in a specific order...
                 with i.EndpointDescriptor() as e:
-                    e.bEndpointAddress = self.BULK_ENDPOINT_NUMBER
+                    e.bEndpointAddress = self._ORBTRACE_ENDPOINT_NUMBER
                     e.wMaxPacketSize   = 512
 
                 with i.EndpointDescriptor() as e:
-                    e.bEndpointAddress = 0x80 | self.BULK_ENDPOINT_NUMBER
+                    e.bEndpointAddress = 0x80 | self._ORBTRACE_ENDPOINT_NUMBER
                     e.wMaxPacketSize   = 512
 
+            with c.InterfaceAssociationDescriptor() as i:
+                i.bFirstInterface = 1
+                i.bInterfaceCount = 2
+                i.bFunctionClass = 2 # CDC
+                i.bFunctionSubClass = 2
+                i.bFunctionProtocol = 0
+            
+            with c.InterfaceDescriptor() as i:
+                i.bInterfaceNumber   = 1
+
+                i.bInterfaceClass    = 0x02 # CDC
+                i.bInterfaceSubclass = 0x02 # ACM
+                i.bInterfaceProtocol = 0x01 # AT commands / UART
+
+                # Provide the default CDC version.
+                i.add_subordinate_descriptor(cdc.HeaderDescriptorEmitter())
+
+                # ... specify our interface associations ...
+                union = cdc.UnionFunctionalDescriptorEmitter()
+                union.bControlInterface      = 1
+                union.bSubordinateInterface0 = 2
+                i.add_subordinate_descriptor(union)
+
+                # ... and specify the interface that'll carry our data...
+                call_management = cdc.CallManagementFunctionalDescriptorEmitter()
+                call_management.bDataInterface = 2
+                i.add_subordinate_descriptor(call_management)
+
+                # CDC communications endpoint
+                with i.EndpointDescriptor() as e:
+                    e.bEndpointAddress = 0x80 | self._STATUS_ENDPOINT_NUMBER
+                    e.bmAttributes     = 0x03
+                    e.wMaxPacketSize   = 512
+                    e.bInterval        = 11
+
+            # Finally, we'll describe the communications interface, which just has the
+            # endpoints for our data in and out.
+            with c.InterfaceDescriptor() as i:
+                i.bInterfaceNumber   = 2
+                i.bInterfaceClass    = 0x0a # CDC data
+                i.bInterfaceSubclass = 0x00
+                i.bInterfaceProtocol = 0x00
+
+                # Data IN to host (rx, from our side)
+                with i.EndpointDescriptor() as e:
+                    e.bEndpointAddress = 0x80 | self._DATA_ENDPOINT_NUMBER
+                    e.wMaxPacketSize   = 512
+
+                # Data OUT from host (tx, from our side)
+                with i.EndpointDescriptor() as e:
+                    e.bEndpointAddress = self._DATA_ENDPOINT_NUMBER
+                    e.wMaxPacketSize   = 512
 
         return descriptors
 
@@ -308,28 +390,14 @@ class OrbtraceUsbDevice(Elaboratable):
         msft_handler = MicrosoftOS10RequestHandler(msft_descriptors, request_code=0xee)
         control_endpoint.add_request_handler(msft_handler)
 
-
-        # Endpoint handlers.
-        """in_ep_v1 = USBStreamInEndpoint(
-            endpoint_number = self.HID_ENDPOINT_NUMBER,
-            max_packet_size = 64,
-        )
-        usb.add_endpoint(in_ep_v1)
-
-        out_ep_v1 = USBStreamOutEndpoint(
-            endpoint_number = self.HID_ENDPOINT_NUMBER,
-            max_packet_size = 65, # Workaround for interrupt. TODO: Revert to 64 after this has been fixed in LUNA.
-        )
-        usb.add_endpoint(out_ep_v1)
-        """
         in_ep_v2 = USBStreamInEndpoint(
-            endpoint_number = self.BULK_ENDPOINT_NUMBER,
+            endpoint_number = self._ORBTRACE_ENDPOINT_NUMBER,
             max_packet_size = 512,
         )
         usb.add_endpoint(in_ep_v2)
 
         out_ep_v2 = USBStreamOutEndpoint(
-            endpoint_number = self.BULK_ENDPOINT_NUMBER,
+            endpoint_number = self._ORBTRACE_ENDPOINT_NUMBER,
             max_packet_size = 512,
         )
         usb.add_endpoint(out_ep_v2)
@@ -349,11 +417,10 @@ class OrbtraceUsbDevice(Elaboratable):
             orbtrace.stream_out.stream_eq(stream_out),
         ]    
 
-
         if platform:
             swd = platform.request("swd", 0)
             m.d.comb += [
-                swd.swdclk.eq(orbtrace.swdclk),
+                swd.swdclk.o.eq(orbtrace.swdclk),
 
                 swd.swdio.o.eq(orbtrace.swdio_o),
                 orbtrace.swdio_i.eq(swd.swdio.i),
@@ -371,12 +438,113 @@ class OrbtraceUsbDevice(Elaboratable):
                 self.nRST.eq(~self.ulpi.rst.o),
             ]
 
+
+        # Attach our class request handlers.
+        control_endpoint.add_request_handler(ACMRequestHandlers())
+
+        # Attach class-request handlers that stall any vendor or reserved requests,
+        # as we don't have or need any.
+        stall_condition = lambda setup : \
+            (setup.type == USBRequestType.VENDOR) | \
+            (setup.type == USBRequestType.RESERVED)
+        control_endpoint.add_request_handler(StallOnlyRequestHandler(stall_condition))
+
+        # Create our status/communications endpoint; but don't ever drive its stream.
+        # This should be optimized down to an endpoint that always NAKs.
+        serial_status_ep = USBStreamInEndpoint(
+            endpoint_number=self._STATUS_ENDPOINT_NUMBER,
+            max_packet_size=512,
+        )
+        usb.add_endpoint(serial_status_ep)
+
+        # ... and one for serial rx.
+        serial_rx_endpoint = USBStreamInEndpoint(
+            endpoint_number=self._DATA_ENDPOINT_NUMBER,
+            max_packet_size=512,
+        )
+        usb.add_endpoint(serial_rx_endpoint)
+
+        # Create an endpoint for serial tx...
+        serial_tx_endpoint = USBStreamOutEndpoint(
+            endpoint_number=self._DATA_ENDPOINT_NUMBER,
+            max_packet_size=512,
+        )
+        usb.add_endpoint(serial_tx_endpoint)
+
+        if platform:
+            uart_pmoda_pins = platform.request("uart_pmoda", 0)
+            clock_frequency = CLOCK_FREQUENCIES_MHZ["sync"] * 1_000_000 # to HZ
+            uart_baud_rate = 10_000_000
+            m.submodules.uart_pmoda = uart_pmoda = AsyncSerial(
+                data_bits = 8,
+                divisor   = int(clock_frequency // uart_baud_rate),
+                pins      = uart_pmoda_pins,
+            )
+
+            m.d.comb += [
+                serial_rx_endpoint.stream.payload.eq(uart_pmoda.rx.data),
+                serial_rx_endpoint.stream.valid.eq(uart_pmoda.rx.rdy),
+                uart_pmoda.rx.ack.eq(serial_rx_endpoint.stream.ready),
+
+                uart_pmoda.tx.data.eq(serial_tx_endpoint.stream.payload),
+                uart_pmoda.tx.ack.eq(serial_tx_endpoint.stream.valid),
+                serial_tx_endpoint.stream.ready.eq(uart_pmoda.tx.rdy),
+            ]
+            # loopback test
+            #m.d.comb +=[
+            #    serial_rx_endpoint.stream.stream_eq(serial_tx_endpoint.stream)
+            #]
+            
+            swd = platform.request("swd", 1)
+            u = platform.request("uart_pmodb")
+            m.d.comb += [
+                #swd.swdclk.eq(serial_tx_endpoint.stream.ready),
+
+                #swd.swdio.o.eq(serial_tx_endpoint.stream.valid),
+                #u.tx.eq(serial_tx_endpoint.stream.payload[0]),
+                #orbtrace.swdio_i.eq(swd.swdio.i),
+                swd.swdio.oe.eq(1),
+                #self.connect.eq(1),
+            ]
+
+            #self._rx_err_ev.stb.eq(uart_pmoda.rx.err.any()),
+
+            #m.d.comb += [
+            #    serial_tx_endpoint.stream  .stream_eq(uart_pmoda.tx),
+            #    uart_pmoda.rx              .stream_eq(serial_rx_endpoint.stream),
+            #]
+
+            ila = self.ila
+            """USBIntegratedLogicAnalyzer(
+            signals=[
+                serial_tx_endpoint.stream.payload,  # Sniff payload
+                serial_tx_endpoint.stream.valid,    # Sniff valid
+                serial_rx_endpoint.stream.ready     # Sniff ready
+            ],
+            sample_depth=128,  # Adjust the depth as needed
+            domain="usb",      # Ensure it matches the clock domain
+            bus="target_phy",
+            )"""
+            m.d.comb += [
+                self.valid.eq(serial_tx_endpoint.stream.valid),
+                self.first.eq(serial_tx_endpoint.stream.first),
+                self.last.eq(serial_tx_endpoint.stream.last),
+                self.payload.eq(serial_tx_endpoint.stream.payload),
+                self.ready.eq(uart_pmoda.tx.rdy),
+                self.tx_o.eq(uart_pmoda.tx.o),
+                self.rx_i.eq(uart_pmoda.rx.i),
+            ]
+            m.d.comb += ila.trigger.eq(serial_tx_endpoint.stream.valid)
+
+            m.submodules.ila = self.ila
+            
         return m
 
 
 if __name__ == "__main__":
     from luna   import top_level_cli
-    top_level_cli(OrbtraceUsbDevice)
+    d = top_level_cli(OrbtraceUsbDevice)
+    d.interactive_display()
     """
     m = OrbtraceUsbDevice()
     name = "OrbtraceUsbDevice"
