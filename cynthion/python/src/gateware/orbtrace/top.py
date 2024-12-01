@@ -88,6 +88,7 @@ class Orbtrace(Elaboratable):
             self.swdio_i,
             self.swdio_t,
         ]
+        
         if self.streams2ports:
             ports += [
                 self.stream_out_valid,
@@ -101,11 +102,13 @@ class Orbtrace(Elaboratable):
                 self.stream_in_first,
                 self.stream_in_last,
             ]
+        
         if self.withJtag:
             ports += [
                 self.tdo_swo,
                 self.tdi,
             ]
+        
         return ports
             
     def elaborate(self, platform):
@@ -119,6 +122,7 @@ class Orbtrace(Elaboratable):
             DEFAULT_SWCLK=self.DEFAULT_SWCLK,
             DEFAULT_RST_TIMEOUT_USEC=self.DEFAULT_RST_TIMEOUT_USEC
             )
+        
         m.submodules.cmsis_dap = cmsis_dap = CMSIS_DAP(
             streamIn=self.stream_in, 
             streamOut=self.stream_out,
@@ -135,6 +139,7 @@ class Orbtrace(Elaboratable):
             dbgif.rst.eq(ResetSignal("sync")),
             isV2.eq(1),
         ]
+        
         if self.streams2ports:
             m.d.comb += [
                 self.stream_in_valid.eq(self.stream_in.valid),
@@ -148,6 +153,7 @@ class Orbtrace(Elaboratable):
                 self.stream_out.last.eq(self.stream_out_last),
                 self.stream_out_ready.eq(self.stream_out.ready),
             ]
+        
         if self.withJtag:
             m.d.comb += [
                 self.tdi.eq(dbgif.tdi),
@@ -490,41 +496,8 @@ class OrbtraceUsbDevice(Elaboratable):
                 uart_pmoda.tx.ack.eq(serial_tx_endpoint.stream.valid),
                 serial_tx_endpoint.stream.ready.eq(uart_pmoda.tx.rdy),
             ]
-            # loopback test
-            #m.d.comb +=[
-            #    serial_rx_endpoint.stream.stream_eq(serial_tx_endpoint.stream)
-            #]
-            
-            swd = platform.request("swd", 1)
-            u = platform.request("uart_pmodb")
-            m.d.comb += [
-                #swd.swdclk.eq(serial_tx_endpoint.stream.ready),
-
-                #swd.swdio.o.eq(serial_tx_endpoint.stream.valid),
-                #u.tx.eq(serial_tx_endpoint.stream.payload[0]),
-                #orbtrace.swdio_i.eq(swd.swdio.i),
-                swd.swdio.oe.eq(1),
-                #self.connect.eq(1),
-            ]
-
-            #self._rx_err_ev.stb.eq(uart_pmoda.rx.err.any()),
-
-            #m.d.comb += [
-            #    serial_tx_endpoint.stream  .stream_eq(uart_pmoda.tx),
-            #    uart_pmoda.rx              .stream_eq(serial_rx_endpoint.stream),
-            #]
 
             ila = self.ila
-            """USBIntegratedLogicAnalyzer(
-            signals=[
-                serial_tx_endpoint.stream.payload,  # Sniff payload
-                serial_tx_endpoint.stream.valid,    # Sniff valid
-                serial_rx_endpoint.stream.ready     # Sniff ready
-            ],
-            sample_depth=128,  # Adjust the depth as needed
-            domain="usb",      # Ensure it matches the clock domain
-            bus="target_phy",
-            )"""
             m.d.comb += [
                 self.valid.eq(serial_tx_endpoint.stream.valid),
                 self.first.eq(serial_tx_endpoint.stream.first),
