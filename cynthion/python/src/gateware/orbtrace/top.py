@@ -222,6 +222,7 @@ class OrbtraceUsbDevice(Elaboratable):
             self.connect,
         ]
 
+        """
         self.valid = Signal(1)
         self.payload = Signal(8)
         self.ready = Signal(1)
@@ -229,6 +230,7 @@ class OrbtraceUsbDevice(Elaboratable):
         self.first = Signal(1)
         self.rx_i = Signal(1)
         self.tx_o = Signal(1)
+        
         ila = USBIntegratedLogicAnalyzer(
             signals=[
                 self.valid,
@@ -244,6 +246,7 @@ class OrbtraceUsbDevice(Elaboratable):
             bus="target_phy",
             )
         self.ila = ila
+        """
 
     def ports(self):
         return self._ports
@@ -503,15 +506,12 @@ class OrbtraceUsbDevice(Elaboratable):
             ]
 
             m.d.comb += [
-                #serial_rx_endpoint.stream.payload.eq(uart_pmoda.rx.data),
-                #serial_rx_endpoint.stream.valid.eq(uart_pmoda.rx.rdy),
-                #uart_pmoda.rx.ack.eq(serial_rx_endpoint.stream.ready),
-
                 uart_pmoda.tx.data.eq(serial_tx_endpoint.stream.payload),
                 uart_pmoda.tx.ack.eq(serial_tx_endpoint.stream.valid),
                 serial_tx_endpoint.stream.ready.eq(uart_pmoda.tx.rdy),
             ]
 
+            """
             ila = self.ila
             m.d.comb += [
                 self.valid.eq(serial_tx_endpoint.stream.valid),
@@ -525,6 +525,7 @@ class OrbtraceUsbDevice(Elaboratable):
             m.d.comb += ila.trigger.eq(serial_tx_endpoint.stream.valid)
 
             m.submodules.ila = self.ila
+            """
             
         return m
 

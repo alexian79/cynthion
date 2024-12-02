@@ -76,7 +76,7 @@ def test_fifo():
         ctx.set(dut.input.valid, 0)
 
     async def receive(ctx, stream, count):
-        +ctx.set(stream.ready, 1)
+        ctx.set(stream.ready, 1)
         payload, = await ctx.tick().sample(stream.payload).until(stream.valid)
         ctx.set(stream.ready, 0)
         return payload
