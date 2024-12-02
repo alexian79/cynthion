@@ -38,6 +38,8 @@ current_directory = os.path.dirname(os.path.abspath(__file__))
 from usb_protocol.emitters.descriptors.standard import StandardDescriptorNumbers
 import construct
 
+from .serialLastFifo import SerialLastFIFO
+
 InterfaceAssociationDescriptor = DescriptorFormat(
     "bLength"             / construct.Const(8, construct.Int8ul),
     "bDescriptorType"     / DescriptorNumber(StandardDescriptorNumbers.INTERFACE_ASSOCIATION),
@@ -487,10 +489,23 @@ class OrbtraceUsbDevice(Elaboratable):
                 pins      = uart_pmoda_pins,
             )
 
+            timeout = int(3*((1+8+1)/uart_baud_rate)/(1/clock_frequency)) # 3 bytes times
+
+            m.submodules.serialLastFifo = serialLastFifo = SerialLastFIFO()
             m.d.comb += [
-                serial_rx_endpoint.stream.payload.eq(uart_pmoda.rx.data),
-                serial_rx_endpoint.stream.valid.eq(uart_pmoda.rx.rdy),
-                uart_pmoda.rx.ack.eq(serial_rx_endpoint.stream.ready),
+                serialLastFifo.timeout.eq(timeout),
+                
+                serialLastFifo.input.payload.eq(uart_pmoda.rx.data),
+                serialLastFifo.input.valid.eq(uart_pmoda.rx.rdy),
+                uart_pmoda.rx.ack.eq(serialLastFifo.input.ready),
+                
+                serial_rx_endpoint.stream.stream_eq(serialLastFifo.output),
+            ]
+
+            m.d.comb += [
+                #serial_rx_endpoint.stream.payload.eq(uart_pmoda.rx.data),
+                #serial_rx_endpoint.stream.valid.eq(uart_pmoda.rx.rdy),
+                #uart_pmoda.rx.ack.eq(serial_rx_endpoint.stream.ready),
 
                 uart_pmoda.tx.data.eq(serial_tx_endpoint.stream.payload),
                 uart_pmoda.tx.ack.eq(serial_tx_endpoint.stream.valid),
@@ -517,7 +532,7 @@ class OrbtraceUsbDevice(Elaboratable):
 if __name__ == "__main__":
     from luna   import top_level_cli
     d = top_level_cli(OrbtraceUsbDevice)
-    d.interactive_display()
+    #d.interactive_display()
     """
     m = OrbtraceUsbDevice()
     name = "OrbtraceUsbDevice"
