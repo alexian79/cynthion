@@ -1,0 +1,31 @@
+{
+    // Use IntelliSense to learn about possible attributes.
+    // Hover to view descriptions of existing attributes.
+    // For more information, visit: https://go.microsoft.com/fwlink/?linkid=830387
+    "version": "0.2.0",
+    "configurations": [
+
+        {
+            "name": "orbtrace.top as module",
+            "type": "debugpy",
+            "request": "launch",
+            "module": "cynthion.gateware.orbtrace.top",
+            "args": ["-or:/luna_orbtrace.bit"],
+            "env": {
+                "LUNA_PLATFORM" : "cynthion.gateware.platform:CynthionPlatformRev1D4", 
+            },
+            "justMyCode": false
+        },
+        {
+            "name": "fifo debug as module",
+            "type": "debugpy",
+            "request": "launch",
+            "module": "cynthion.gateware.orbtrace.serialLastFifo",
+            "args": [""],
+            "env": {
+                "LUNA_PLATFORM" : "cynthion.gateware.platform:CynthionPlatformRev1D4", 
+            },
+            "justMyCode": false
+        }
+    ]
+}
