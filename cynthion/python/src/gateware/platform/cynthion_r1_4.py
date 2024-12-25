@@ -184,9 +184,12 @@ class CynthionPlatformRev1D4(CynthionPlatform):
                 Attrs(IO_TYPE="LVCMOS33", SLEWRATE="FAST")),
 
         Resource("swd", 0,
-            Subsignal("swdclk", Pins("1", conn=("pmod", 0), dir="o"), Attrs(IO_TYPE="LVCMOS33")),
-            Subsignal("swdio",  Pins("2", conn=("pmod", 0), dir="io"), Attrs(IO_TYPE="LVCMOS33")),
+            Subsignal("swdclk", Pins("1", conn=("pmod", 0), dir="o")),
+            Subsignal("swdio",  Pins("2", conn=("pmod", 0), dir="io")),
+            Subsignal("nrst",   Pins("8", conn=("pmod", 0), dir="io")),
+            Attrs(IO_TYPE="LVCMOS33", SLEWRATE="SLOW")
         ),
+        Resource("swo", 0, Pins("10", conn=("pmod", 0), dir="i"), Attrs(IO_TYPE="LVCMOS33")),
 
         Resource("uart_pmoda", 0,
             Subsignal("rx",  Pins("3", conn=("pmod", 0), dir="i")),

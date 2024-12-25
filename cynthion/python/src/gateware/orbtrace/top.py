@@ -25,6 +25,12 @@ from usb_protocol.emitters.descriptors import cdc, ComplexDescriptorEmitter, emi
 from luna.gateware.usb.devices.ila import USBIntegratedLogicAnalyzer
 from luna.gateware.usb.devices.ila import USBIntegratedLogicAnalyzerFrontend
 
+from .swo import *
+from amaranth.lib.io import DDRBuffer, SingleEndedPort
+from amaranth.hdl import IOPort
+from ..analyzer.fifo import StreamFIFO
+from amaranth.lib.fifo import AsyncFIFO, AsyncFIFOBuffered
+
 import os
 
 #this pid vid import is optional
@@ -54,9 +60,27 @@ InterfaceAssociationDescriptor = DescriptorFormat(
 
 InterfaceAssociationDescriptorEmitter          = emitter_for_format(InterfaceAssociationDescriptor)
 
+class SWO_Pipeline(Elaboratable):
+    def __init__(self):
+        self.input_from_ddr = Signal(2)
+        self.source = StreamInterface()
+
+    def elaborate(self, platform):
+        m = Module()
+
+        m.submodules.plc = plc = PulseLengthCapture(16)
+        m.submodules.md = md = ManchesterDecoder(16)
+        m.submodules.b2b = b2b = BitsToBytes()
+        m.d.comb += plc.input_signal.eq(self.input_from_ddr)
+        m.d.comb += md.sink.stream_eq(plc.source)
+        m.d.comb += b2b.sink.stream_eq(md.source)
+        m.d.comb += self.source.stream_eq(b2b.source)
+                
+        return m
 
 class Orbtrace(Elaboratable):
-    def __init__(self, CLK_FREQ=100_000_000, DEFAULT_SWCLK=1_000_000, DEFAULT_RST_TIMEOUT_USEC=10_000, withJtag=False, streams2ports=False):
+    def __init__(self, CLK_FREQ=100_000_000, DEFAULT_SWCLK=1_000_000, DEFAULT_RST_TIMEOUT_USEC=10_000, withJtag=False, streams2ports=False,
+                 withSwo=False):
         self.swdclk = Signal()
         self.swdio_o = Signal()
         self.swdio_i = Signal()
@@ -82,6 +106,12 @@ class Orbtrace(Elaboratable):
         if withJtag:
             self.tdo_swo = Signal()
             self.tdi = Signal()
+        self.withSwo = withSwo
+        if withSwo:
+            self.stream_swo = StreamInterface()
+        
+        self.nreset_sense = Signal()
+        self.reseten = Signal()
 
     def ports(self):
         ports = [
@@ -89,6 +119,8 @@ class Orbtrace(Elaboratable):
             self.swdio_o,
             self.swdio_i,
             self.swdio_t,
+            self.nreset_sense,
+            self.reseten,
         ]
         
         if self.streams2ports:
@@ -139,6 +171,8 @@ class Orbtrace(Elaboratable):
             self.swdclk.eq(dbgif.tck_swclk),
             dbgif.clk.eq(ClockSignal("sync")),
             dbgif.rst.eq(ResetSignal("sync")),
+            self.reseten.eq(dbgif.tgt_reset_pin),
+            dbgif.tgt_reset_state.eq(self.nreset_sense),
             isV2.eq(1),
         ]
         
@@ -161,13 +195,25 @@ class Orbtrace(Elaboratable):
                 self.tdi.eq(dbgif.tdi),
                 self.tdo_swo.eq(dbgif.tdo_swo),
             ]
+
+        if self.withSwo:
+            m.submodules.swo = ddrin = DDRBuffer('i', platform.request("swo", dir="-"), i_domain="fast")
+            m.submodules.swo_pipeline = swo_pipeline = DomainRenamer({"sync": "fast"})(SWO_Pipeline())
+            m.submodules.clk_conv = clk_conv = StreamFIFO(
+                    AsyncFIFOBuffered(width=8, depth=8192, r_domain="sync", w_domain="fast")
+                )
+            m.d.comb += swo_pipeline.input_from_ddr.eq(ddrin.i)
+            m.d.comb += clk_conv.input.stream_eq(swo_pipeline.source)
+            m.d.comb += self.stream_swo.stream_eq(clk_conv.output)
         return m
 
 class OrbtraceUsbDevice(Elaboratable):
 
-    _ORBTRACE_ENDPOINT_NUMBER = 2
+    _ORBTRACE_ENDPOINT_NUMBER = 1
+    _SWO_ENDPOINT_NUMBER = 2
     _STATUS_ENDPOINT_NUMBER = 3
     _DATA_ENDPOINT_NUMBER   = 4
+    _SWO_ENDPOINT_DEBUG = 5
 
     def __init__(self):
         self.ulpi = Record([
@@ -297,6 +343,10 @@ class OrbtraceUsbDevice(Elaboratable):
                     e.bEndpointAddress = 0x80 | self._ORBTRACE_ENDPOINT_NUMBER
                     e.wMaxPacketSize   = 512
 
+                with i.EndpointDescriptor() as e:
+                    e.bEndpointAddress = 0x80 | self._SWO_ENDPOINT_NUMBER
+                    e.wMaxPacketSize   = 512
+
             with c.InterfaceAssociationDescriptor() as i:
                 i.bFirstInterface = 1
                 i.bInterfaceCount = 2
@@ -350,33 +400,19 @@ class OrbtraceUsbDevice(Elaboratable):
                     e.bEndpointAddress = self._DATA_ENDPOINT_NUMBER
                     e.wMaxPacketSize   = 512
 
-        return descriptors
+            with c.InterfaceDescriptor() as i:
+                i.bInterfaceNumber   = 3
+                i.bInterfaceClass    = 0xff
+                i.bInterfaceSubclass = 0
+                i.bInterfaceProtocol = 0
 
+                i.iInterface = 'SWO'
 
-    def elaborate(self, platform):
-        m = Module()
+                # Data IN to host
+                with i.EndpointDescriptor() as e:
+                    e.bEndpointAddress = 0x80 | self._SWO_ENDPOINT_DEBUG
+                    e.wMaxPacketSize   = 512
 
-        CLOCK_FREQUENCIES_MHZ = {
-            "fast": 240,
-            "sync": 60,
-            "usb":  60
-        }
-
-        clocking = LunaECP5DomainGenerator(clock_frequencies=CLOCK_FREQUENCIES_MHZ)
-        m.submodules.clocking = clocking
-
-        # Create our USB device interface...
-        if platform:
-            platform.add_file('dbgIF.v', open(os.path.join(current_directory, "dbgIF.v"), "r").read())
-            platform.add_file('swdIF.v', open(os.path.join(current_directory, "swdIF.v"), "r").read())
-            platform.add_file('jtagIF.v', open(os.path.join(current_directory, "jtagIF.v"), "r").read())
-            ulpi = platform.request(platform.default_usb_connection)
-        else:
-            ulpi = self.ulpi
-        m.submodules.usb = usb = USBDevice(bus=ulpi)
-
-        # Add our standard control endpoint to the device.
-        descriptors = self.create_descriptors()
         # Add Microsoft OS 1.0 descriptors for Windows compatibility.
         descriptors.add_descriptor(get_string_descriptor("MSFT100\xee"), index=0xee)
         
@@ -386,70 +422,19 @@ class OrbtraceUsbDevice(Elaboratable):
             with c.Function() as f:
                 f.bFirstInterfaceNumber = 0
                 f.compatibleID          = 'WINUSB'
+            with c.Function() as f:
+                f.bFirstInterfaceNumber = 3
+                f.compatibleID          = 'WINUSB'
 
         with msft_descriptors.ExtendedPropertiesDescriptor() as d:
             with d.Property() as p:
                 p.dwPropertyDataType = RegistryTypes.REG_SZ
                 p.PropertyName       = "DeviceInterfaceGUID"
-                #p.PropertyData       = "{88bae032-5a81-49f0-bc3d-a4ff138216d6}"
                 p.PropertyData       = "{CDB3B5AD-293B-4663-AA36-1AAE46463776}"
-
-        # Add our standard control endpoint to the device.
-        control_endpoint = usb.add_standard_control_endpoint(descriptors, avoid_blockram=True)
-
-        # Add handler for Microsoft descriptors.
-        msft_handler = MicrosoftOS10RequestHandler(msft_descriptors, request_code=0xee)
-        control_endpoint.add_request_handler(msft_handler)
-
-        in_ep_v2 = USBStreamInEndpoint(
-            endpoint_number = self._ORBTRACE_ENDPOINT_NUMBER,
-            max_packet_size = 512,
-        )
-        usb.add_endpoint(in_ep_v2)
-
-        out_ep_v2 = USBStreamOutEndpoint(
-            endpoint_number = self._ORBTRACE_ENDPOINT_NUMBER,
-            max_packet_size = 512,
-        )
-        usb.add_endpoint(out_ep_v2)
-
-
-        # Connect our endpoints together.
-        stream_in = in_ep_v2.stream
-        stream_out = out_ep_v2.stream
-
-        m.submodules.orbtrace = orbtrace = Orbtrace(CLK_FREQ=60_000_000)
-        self._ports += orbtrace.ports()
-
-        m.d.comb += [
-
-            usb.connect.eq(self.connect),
-            stream_in.stream_eq(orbtrace.stream_in),
-            orbtrace.stream_out.stream_eq(stream_out),
-        ]    
-
-        if platform:
-            swd = platform.request("swd", 0)
-            m.d.comb += [
-                swd.swdclk.o.eq(orbtrace.swdclk),
-
-                swd.swdio.o.eq(orbtrace.swdio_o),
-                orbtrace.swdio_i.eq(swd.swdio.i),
-                swd.swdio.oe.eq(~orbtrace.swdio_t),
-                self.connect.eq(1),
-            ]
-        else:
-            m.d.comb += [
-                self.DATA_T.eq(Cat(*[~ulpi.data.oe for i in range(8)])),
-                self.ulpi.dir.i.eq(self.DIR),
-                self.STOP.eq(self.ulpi.stp.o),
-                self.ulpi.nxt.i.eq(self.NXT),
-                self.DATA_O.eq(self.ulpi.data.o),
-                self.ulpi.data.i.eq(self.DATA_I),
-                self.nRST.eq(~self.ulpi.rst.o),
-            ]
-
-
+        
+        return descriptors, msft_descriptors
+    
+    def usb_add_ACM_endpoints(self, usb, control_endpoint):
         # Attach our class request handlers.
         control_endpoint.add_request_handler(ACMRequestHandlers())
 
@@ -482,19 +467,130 @@ class OrbtraceUsbDevice(Elaboratable):
         )
         usb.add_endpoint(serial_tx_endpoint)
 
+        return serial_status_ep, serial_rx_endpoint, serial_tx_endpoint
+    
+    def usb_add_cmsis2_endpoints(self, usb):
+        in_ep_v2 = USBStreamInEndpoint(
+            endpoint_number = self._ORBTRACE_ENDPOINT_NUMBER,
+            max_packet_size = 512,
+        )
+        usb.add_endpoint(in_ep_v2)
+
+        out_ep_v2 = USBStreamOutEndpoint(
+            endpoint_number = self._ORBTRACE_ENDPOINT_NUMBER,
+            max_packet_size = 512,
+        )
+        usb.add_endpoint(out_ep_v2)
+
+        in_swo_ep = USBStreamInEndpoint(
+            #endpoint_number = self._SWO_ENDPOINT_NUMBER,
+            endpoint_number = self._SWO_ENDPOINT_DEBUG,
+            max_packet_size = 512,
+        )
+        usb.add_endpoint(in_swo_ep)
+
+        return in_ep_v2, out_ep_v2, in_swo_ep
+
+    def elaborate(self, platform):
+        m = Module()
+
+        CLOCK_FREQUENCIES_MHZ = {
+            "fast": 120,
+            "sync": 60,
+            "usb":  60
+        }
+
+        clocking = LunaECP5DomainGenerator(clock_frequencies=CLOCK_FREQUENCIES_MHZ)
+        m.submodules.clocking = clocking
+
+        # Create our USB device interface...
+        if platform:
+            platform.add_file('dbgIF.v', open(os.path.join(current_directory, "dbgIF.v"), "r").read())
+            platform.add_file('swdIF.v', open(os.path.join(current_directory, "swdIF.v"), "r").read())
+            platform.add_file('jtagIF.v', open(os.path.join(current_directory, "jtagIF.v"), "r").read())
+            ulpi = platform.request(platform.default_usb_connection)
+        else:
+            ulpi = self.ulpi
+        m.submodules.usb = usb = USBDevice(bus=ulpi)
+
+        # Add our standard control endpoint to the device.
+        descriptors, msft_descriptors = self.create_descriptors()
+        
+        # Add our standard control endpoint to the device.
+        control_endpoint = usb.add_standard_control_endpoint(descriptors, avoid_blockram=True)
+
+        # Add handler for Microsoft descriptors.
+        msft_handler = MicrosoftOS10RequestHandler(msft_descriptors, request_code=0xee)
+        control_endpoint.add_request_handler(msft_handler)
+
+        in_ep_v2, out_ep_v2, in_swo_ep = self.usb_add_cmsis2_endpoints(usb)
+
+        # Connect our endpoints together.
+        stream_in = in_ep_v2.stream
+        stream_out = out_ep_v2.stream
+
+        m.submodules.orbtrace = orbtrace = Orbtrace(CLK_FREQ=60_000_000, withSwo=True)
+        self._ports += orbtrace.ports()
+
+        m.d.comb += [
+            usb.connect.eq(self.connect),
+            stream_in.stream_eq(orbtrace.stream_in),
+            orbtrace.stream_out.stream_eq(stream_out),
+            in_swo_ep.stream.stream_eq(orbtrace.stream_swo),
+        ]    
+
+        if platform:
+            swd_pads = platform.request("swd", 0)
+            m.d.comb += [
+                swd_pads.swdclk.o.eq(orbtrace.swdclk),
+
+                swd_pads.swdio.o.eq(orbtrace.swdio_o),
+                orbtrace.swdio_i.eq(swd_pads.swdio.i),
+                swd_pads.swdio.oe.eq(~orbtrace.swdio_t),
+                self.connect.eq(1),
+            ]
+            if hasattr(swd_pads, 'nrst'):
+                m.d.comb += [
+                    swd_pads.nrst.o.eq(0),
+                    swd_pads.nrst.oe.eq(orbtrace.reseten),
+                    orbtrace.nreset_sense.eq(swd_pads.nrst.i)
+                ]
+        else:
+            m.d.comb += [
+                self.DATA_T.eq(Cat(*[~ulpi.data.oe for i in range(8)])),
+                self.ulpi.dir.i.eq(self.DIR),
+                self.STOP.eq(self.ulpi.stp.o),
+                self.ulpi.nxt.i.eq(self.NXT),
+                self.DATA_O.eq(self.ulpi.data.o),
+                self.ulpi.data.i.eq(self.DATA_I),
+                self.nRST.eq(~self.ulpi.rst.o),
+            ]
+
+        serial_status_ep, serial_rx_endpoint, serial_tx_endpoint = self.usb_add_ACM_endpoints(usb, control_endpoint)
+
         if platform:
             uart_pmoda_pins = platform.request("uart_pmoda", 0)
-            clock_frequency = CLOCK_FREQUENCIES_MHZ["sync"] * 1_000_000 # to HZ
-            uart_baud_rate = 10_000_000
-            m.submodules.uart_pmoda = uart_pmoda = AsyncSerial(
-                data_bits = 8,
-                divisor   = int(clock_frequency // uart_baud_rate),
-                pins      = uart_pmoda_pins,
+            uart_clock_domain_name = "fast"
+            clock_frequency = CLOCK_FREQUENCIES_MHZ[uart_clock_domain_name] * 1_000_000 # to HZ
+            uart_baud_rate = 12_000_000
+            m.submodules.uart_pmoda = uart_pmoda = DomainRenamer({"sync": uart_clock_domain_name})(
+                AsyncSerial(
+                    data_bits = 8,
+                    divisor   = int(clock_frequency // uart_baud_rate),
+                    pins      = uart_pmoda_pins,
+                )
             )
+            timeout_in_uart_symbols = 3
+            timeout = int(timeout_in_uart_symbols*((1+8+1)/uart_baud_rate)/(1/clock_frequency))
 
-            timeout = int(3*((1+8+1)/uart_baud_rate)/(1/clock_frequency)) # 3 bytes times
-
-            m.submodules.serialLastFifo = serialLastFifo = SerialLastFIFO()
+            m.submodules.serialLastFifo = serialLastFifo = DomainRenamer({"sync": uart_clock_domain_name})(SerialLastFIFO())
+            m.submodules.clk_conv_rx = clk_conv_rx = StreamFIFO(
+                    AsyncFIFOBuffered(width=8, depth=8192, r_domain="usb", w_domain=uart_clock_domain_name)
+                )
+            m.submodules.clk_conv_tx = clk_conv_tx = StreamFIFO(
+                    AsyncFIFO(width=8, depth=8, r_domain=uart_clock_domain_name, w_domain="usb")
+                )
+            # wire rx
             m.d.comb += [
                 serialLastFifo.timeout.eq(timeout),
                 
@@ -502,13 +598,15 @@ class OrbtraceUsbDevice(Elaboratable):
                 serialLastFifo.input.valid.eq(uart_pmoda.rx.rdy),
                 uart_pmoda.rx.ack.eq(serialLastFifo.input.ready),
                 
-                serial_rx_endpoint.stream.stream_eq(serialLastFifo.output),
+                clk_conv_rx.input.stream_eq(serialLastFifo.output),
+                serial_rx_endpoint.stream.stream_eq(clk_conv_rx.output),
             ]
-
+            # wire tx
             m.d.comb += [
-                uart_pmoda.tx.data.eq(serial_tx_endpoint.stream.payload),
-                uart_pmoda.tx.ack.eq(serial_tx_endpoint.stream.valid),
-                serial_tx_endpoint.stream.ready.eq(uart_pmoda.tx.rdy),
+                clk_conv_tx.input.stream_eq(serial_tx_endpoint.stream),
+                uart_pmoda.tx.data.eq(clk_conv_tx.output.payload),
+                uart_pmoda.tx.ack.eq(clk_conv_tx.output.valid),
+                clk_conv_tx.output.ready.eq(uart_pmoda.tx.rdy),
             ]
 
             """
