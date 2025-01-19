@@ -149,7 +149,6 @@ class Orbtrace(Elaboratable):
         m = Module()
 
         isV2 = Signal()
-        
 
         m.submodules.dbgif = dbgif = DBGIF(
             CLK_FREQ=self.CLK_FREQ,

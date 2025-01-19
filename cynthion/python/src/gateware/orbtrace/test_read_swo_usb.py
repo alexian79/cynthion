@@ -12,23 +12,6 @@ SWO_IN_EP = (2|0x80)
 INTERFACE = 3
 SWO_IN_EP = (5|0x80)
 
-
-"""
-def write_to_usb(dev, msg_str):
-
-    print(">>>",end="")
-    for p in msg_str:
-        print(f' 0x{p:02x}', end="")
-
-    try:
-        num_bytes_written = dev.write(OUT_EP, msg_str)
-
-    except usb.core.USBError as e:
-        print (e.args)
-
-    print(f" [{num_bytes_written}]")
-    return num_bytes_written
-"""
 def read_from_usb(dev, ep, rxlen, timeout):
     try:
 	# try to read a maximum of 2^16-1 bytes from 0x81 (IN endpoint)
