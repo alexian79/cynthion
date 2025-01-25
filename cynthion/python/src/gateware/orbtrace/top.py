@@ -205,6 +205,66 @@ class Orbtrace(Elaboratable):
             m.d.comb += clk_conv.input.stream_eq(swo_pipeline.source)
             m.d.comb += self.stream_swo.stream_eq(clk_conv.output)
         return m
+    
+class StreamSerial(Elaboratable):
+    def __init__(self, uart_pins,
+                uart_baud_rate=12_000_000,
+                uart_clock_domain_name="fast",
+                uart_clock_domain_frequency=120_000_000,
+                stream_clock_domain_name="usb",
+                timeout_in_uart_symbols=3,
+            ):
+        self.uart_pins = uart_pins
+        self.uart_clock_domain_name = uart_clock_domain_name
+        self.uart_clock_domain_frequency = uart_clock_domain_frequency
+        self.uart_baud_rate = uart_baud_rate
+        self.timeout_in_uart_symbols = timeout_in_uart_symbols
+        self.stream_clock_domain_name = stream_clock_domain_name
+        self.data_bits = 8
+        self.input  = StreamInterface(payload_width=8)
+        self.output = StreamInterface(payload_width=8)
+
+    def elaborate(self, platform):
+        m = Module()
+        clock_frequency = self.uart_clock_domain_frequency
+        divisor = int(clock_frequency // self.uart_baud_rate)
+        
+        m.submodules.uart = uart = DomainRenamer({"sync": self.uart_clock_domain_name})(
+            AsyncSerial(
+                data_bits = self.data_bits,
+                divisor   = divisor,
+                pins      = self.uart_pins,
+            )
+        )
+        
+        timeout = int(self.timeout_in_uart_symbols*((1+self.data_bits+1)/self.uart_baud_rate)/(1/clock_frequency))
+
+        m.submodules.serialLastFifo = serialLastFifo = DomainRenamer({"sync": self.stream_clock_domain_name})(SerialLastFIFO())
+        m.submodules.clk_conv_rx = clk_conv_rx = StreamFIFO(
+                AsyncFIFOBuffered(width=self.data_bits, depth=8192, r_domain=self.stream_clock_domain_name, w_domain=self.uart_clock_domain_name)
+            )
+        m.submodules.clk_conv_tx = clk_conv_tx = StreamFIFO(
+                AsyncFIFO(width=self.data_bits, depth=8, r_domain=self.uart_clock_domain_name, w_domain=self.stream_clock_domain_name)
+            )
+        # wire rx
+        m.d.comb += [
+            serialLastFifo.timeout.eq(timeout),
+            
+            clk_conv_rx.input.payload.eq(uart.rx.data),
+            clk_conv_rx.input.valid.eq(uart.rx.rdy),
+            uart.rx.ack.eq(clk_conv_rx.input.ready),
+            
+            self.output.stream_eq(serialLastFifo.output),
+            serialLastFifo.input.stream_eq(clk_conv_rx.output),
+        ]
+        # wire tx
+        m.d.comb += [
+            clk_conv_tx.input.stream_eq(self.input),
+            uart.tx.data.eq(clk_conv_tx.output.payload),
+            uart.tx.ack.eq(clk_conv_tx.output.valid),
+            clk_conv_tx.output.ready.eq(uart.tx.rdy),
+        ]
+        return m
 
 class OrbtraceUsbDevice(Elaboratable):
 
@@ -572,40 +632,19 @@ class OrbtraceUsbDevice(Elaboratable):
             uart_clock_domain_name = "fast"
             clock_frequency = CLOCK_FREQUENCIES_MHZ[uart_clock_domain_name] * 1_000_000 # to HZ
             uart_baud_rate = 12_000_000
-            m.submodules.uart_pmoda = uart_pmoda = DomainRenamer({"sync": uart_clock_domain_name})(
-                AsyncSerial(
-                    data_bits = 8,
-                    divisor   = int(clock_frequency // uart_baud_rate),
-                    pins      = uart_pmoda_pins,
-                )
-            )
             timeout_in_uart_symbols = 3
-            timeout = int(timeout_in_uart_symbols*((1+8+1)/uart_baud_rate)/(1/clock_frequency))
-
-            m.submodules.serialLastFifo = serialLastFifo = DomainRenamer({"sync": uart_clock_domain_name})(SerialLastFIFO())
-            m.submodules.clk_conv_rx = clk_conv_rx = StreamFIFO(
-                    AsyncFIFOBuffered(width=8, depth=8192, r_domain="usb", w_domain=uart_clock_domain_name)
-                )
-            m.submodules.clk_conv_tx = clk_conv_tx = StreamFIFO(
-                    AsyncFIFO(width=8, depth=8, r_domain=uart_clock_domain_name, w_domain="usb")
-                )
+            m.submodules.uart_pmoda = uart_pmoda = StreamSerial(
+                uart_pmoda_pins, uart_baud_rate, 
+                uart_clock_domain_name, clock_frequency, "usb", timeout_in_uart_symbols
+            )
+           
             # wire rx
             m.d.comb += [
-                serialLastFifo.timeout.eq(timeout),
-                
-                serialLastFifo.input.payload.eq(uart_pmoda.rx.data),
-                serialLastFifo.input.valid.eq(uart_pmoda.rx.rdy),
-                uart_pmoda.rx.ack.eq(serialLastFifo.input.ready),
-                
-                clk_conv_rx.input.stream_eq(serialLastFifo.output),
-                serial_rx_endpoint.stream.stream_eq(clk_conv_rx.output),
+                serial_rx_endpoint.stream.stream_eq(uart_pmoda.output),
             ]
             # wire tx
             m.d.comb += [
-                clk_conv_tx.input.stream_eq(serial_tx_endpoint.stream),
-                uart_pmoda.tx.data.eq(clk_conv_tx.output.payload),
-                uart_pmoda.tx.ack.eq(clk_conv_tx.output.valid),
-                clk_conv_tx.output.ready.eq(uart_pmoda.tx.rdy),
+                uart_pmoda.input.stream_eq(serial_tx_endpoint.stream),
             ]
 
             """
