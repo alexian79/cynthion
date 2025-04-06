@@ -192,8 +192,8 @@ class CynthionPlatformRev1D4(CynthionPlatform):
         Resource("swo", 0, Pins("10", conn=("pmod", 0), dir="i"), Attrs(IO_TYPE="LVCMOS33")),
 
         Resource("uart_pmoda", 0,
-            Subsignal("rx",  Pins("3", conn=("pmod", 0), dir="i")),
-            Subsignal("tx",  Pins("4", conn=("pmod", 0), dir="o")),
+            Subsignal("rx",  Pins("3", conn=("pmod", 0), dir="i"), Attrs(PULLMODE="UP")),
+            Subsignal("tx",  Pins("4", conn=("pmod", 0), dir="o"), Attrs(SLEWRATE="SLOW")),
             Attrs(IO_TYPE="LVCMOS33")
         ),
 

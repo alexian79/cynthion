@@ -12,7 +12,7 @@ def read():
 
 
 def main():
-    serial_port.baudrate = 57600
+    serial_port.baudrate = 12_000_000
     serial_port.port = 'COM4'
     serial_port.timeout = 0
     if serial_port.isOpen(): serial_port.close()

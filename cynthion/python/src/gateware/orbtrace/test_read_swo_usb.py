@@ -43,7 +43,7 @@ if __name__ == "__main__":
         while True:
             r = read_from_usb(device, SWO_IN_EP, 1024, 1000)
             if r:
-                #print(r)
+                print(r)
                 of.write(r)
             else:
                 of.flush()

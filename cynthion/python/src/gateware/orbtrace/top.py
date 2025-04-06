@@ -201,9 +201,18 @@ class Orbtrace(Elaboratable):
             m.submodules.clk_conv = clk_conv = StreamFIFO(
                     AsyncFIFOBuffered(width=8, depth=8192, r_domain="sync", w_domain="fast")
                 )
+            m.submodules.swo_last_fifo = swo_last_fifo = SerialLastFIFO()
+            clock_frequency = self.CLK_FREQ
+            timeout_s = 0.5
+            timeout_in_clk = int(timeout_s/(1/clock_frequency))
+
             m.d.comb += swo_pipeline.input_from_ddr.eq(ddrin.i)
             m.d.comb += clk_conv.input.stream_eq(swo_pipeline.source)
-            m.d.comb += self.stream_swo.stream_eq(clk_conv.output)
+            m.d.comb += [
+                swo_last_fifo.timeout.eq(timeout_in_clk),
+                swo_last_fifo.input.stream_eq(clk_conv.output),
+            ]
+            m.d.comb += self.stream_swo.stream_eq(swo_last_fifo.output)
         return m
     
 class StreamSerial(Elaboratable):
